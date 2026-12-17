@@ -128,3 +128,27 @@ const SLOTS = {
 };
 // Which core exercise each day starts with.
 const CORE_START = { push: 'plank', pull: 'dead_bug', legs: 'side_plank' };
+
+// Supersets: slots done back to back with one rest after the pair. They work different
+// muscles, so neither set suffers and rest time is roughly halved.
+const PAIRS = {
+  push: [['lateral', 'triceps'], ['chestiso', 'core']],
+  pull: [['reardelt', 'biceps'], ['traps', 'core']],
+  legs: [['glute', 'calf'], ['ham', 'core']],
+};
+
+// Hard sets credited to each muscle (1 = main mover, .5 = helper), by slot.
+const MUSCLES = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'quads', 'hamstrings', 'glutes', 'calves', 'core'];
+const SLOT_MU = {
+  chest: { chest: 1, triceps: .5, shoulders: .5 }, chest2: { chest: 1, triceps: .5, shoulders: .5 }, chestiso: { chest: 1 },
+  shoulder: { shoulders: 1, triceps: .5 }, lateral: { shoulders: 1 }, triceps: { triceps: 1 },
+  row: { back: 1, biceps: .5 }, back2: { back: 1, biceps: .5 }, reardelt: { shoulders: 1, back: .5 },
+  biceps: { biceps: 1 }, biceps2: { biceps: 1 }, traps: { back: 1 },
+  squat: { quads: 1, glutes: .5 }, hinge: { hamstrings: 1, glutes: 1 }, single: { quads: 1, glutes: 1 },
+  glute: { glutes: 1, hamstrings: .5 }, ham: { hamstrings: 1 }, calf: { calves: 1 }, core: { core: 1 },
+};
+const EX_MU = {
+  pullover: { back: 1, chest: .5 }, farmer_hold: { back: .5, core: .5 }, close_press: { triceps: 1, chest: .5 },
+  wrist_curl: {}, rev_wrist_curl: {}, reverse_curl: { biceps: .5 }, tib_raise: {}, superman: { core: 1, back: .5 },
+  wall_sit: { quads: 1 }, sissy_squat: { quads: 1 }, upright_row: { shoulders: 1, back: .5 },
+};

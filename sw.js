@@ -1,6 +1,6 @@
 // Keeps every file on the phone so the app works offline.
 // After changing any file, raise the version number so phones pick up the new copy.
-const VERSION = 'workout-1';
+const VERSION = 'workout-2';
 const FILES = ['./', 'index.html', 'style.css', 'data.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

@@ -54,7 +54,7 @@ const shortDate = k => { const d = pd(k); return MON[d.getMonth()].slice(0, 3) +
 
 // ---------- storage ----------
 function blank() {
-  return { v: 1, set: { w: DEF_W.slice(), bw: 0, rest: 1, min: 30 }, days: {}, pick: {}, pickAt: {}, tpl: [], use: {}, nx: null };
+  return { v: 1, set: { w: DEF_W.slice(), bw: 0, rest: 1, min: 30, theme: 'sage' }, days: {}, pick: {}, pickAt: {}, tpl: [], use: {}, nx: null, avoid: [] };
 }
 function load() {
   try {
@@ -172,17 +172,19 @@ function maxed(id, tg) {
 }
 
 function pickEx(type, slot, k, used) {
-  const key = type + ':' + slot, pool = (POOL[slot] || []).filter(id => !EX[id].na);
+  const key = type + ':' + slot, pool = (POOL[slot] || []).filter(id => !EX[id].na && !S.avoid.includes(id));
+  if (!pool.length) return null;
   const nextIn = id => pool[(pool.indexOf(id) + 1) % pool.length];
   let cur = S.pick[key];
-  if (!cur || !EX[cur]) cur = slot === 'core' ? CORE_START[type] : pool[0];
+  if (!cur || !EX[cur] || S.avoid.includes(cur)) cur = slot === 'core' && pool.includes(CORE_START[type]) ? CORE_START[type] : pool[0];
   let id = cur;
   const since = S.pickAt[key] || '';
   const st = stateOf(id, k);
   const runs = (C().H[id] || []).filter(h => h.k >= since && h.k < k).length;
   const stalls = st.resets.filter(d => d >= since).length;
   if (maxed(id, prescribe(id, k)) || stalls >= 2 || runs >= 12) {
-    id = EX[id].nx && !used.includes(EX[id].nx) ? EX[id].nx : nextIn(id);
+    const nx = EX[id].nx;
+    id = nx && !used.includes(nx) && !S.avoid.includes(nx) ? nx : nextIn(id);
   }
   for (let g = 0; used.includes(id) && g < pool.length; g++) id = nextIn(id);
   if (id !== cur || !S.pick[key]) { S.pick[key] = id; S.pickAt[key] = k; }
@@ -204,13 +206,33 @@ function typeFor(k) {
 const newSet = tg => ({ w: tg.w, r: tg.r, t: tg.t, q: null, ok: 0 });
 function mkItem(id, slot, k) { const tg = prescribe(id, k); return { id, s: slot || EX[id].s, tg, sets: [newSet(tg)] }; }
 
-function itemTime(it) {
+function workTime(it) {
   const e = EX[it.id], tg = it.tg || {};
-  let work = e.k === 't' ? (tg.t || 30) : (tg.r || 10) * 4;
-  if (e.u) work *= 2;
-  return it.sets.length * (work + REST[e.r || 'I']) + 30 + (it.wu ? 120 : 0);
+  const w = e.k === 't' ? (tg.t || 30) : (tg.r || 10) * 4;
+  return e.u ? w * 2 : w;
 }
-const dayTime = items => items.reduce((n, i) => n + itemTime(i), 120);
+const restOf = it => REST[EX[it.id].r || 'I'];
+// Paired items share one rest: work A + work B + the longer rest, per round.
+function dayTime(items) {
+  let n = 120;
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i], b = items[i + 1];
+    if (a.ss && b && b.ss === a.ss) {
+      const rounds = Math.max(a.sets.length, b.sets.length);
+      n += rounds * (workTime(a) + workTime(b) + Math.max(restOf(a), restOf(b)) + 20) + 60;
+      i++;
+    } else n += a.sets.length * (workTime(a) + restOf(a)) + 30 + (a.wu ? 120 : 0);
+  }
+  return n;
+}
+// Index of the item this one is supersetted with, or -1.
+function partner(items, i) {
+  const a = items[i];
+  if (!a || !a.ss) return -1;
+  if (items[i + 1] && items[i + 1].ss === a.ss) return i + 1;
+  if (items[i - 1] && items[i - 1].ss === a.ss) return i - 1;
+  return -1;
+}
 
 function warm(items) {
   const it = items.find(i => EX[i.id].k === 'w');
@@ -228,8 +250,23 @@ function genDay(k, type, tplId) {
   if (tp) {
     for (const id of tp.ex) if (EX[id]) { used.push(id); items.push(mkItem(id, EX[id].s, k)); }
   } else {
-    for (const sl of SLOTS[type]) { const id = pickEx(type, sl, k, used); used.push(id); items.push(mkItem(id, sl, k)); }
+    for (const sl of SLOTS[type]) {
+      const id = pickEx(type, sl, k, used);
+      if (!id) continue;
+      used.push(id); items.push(mkItem(id, sl, k));
+    }
+    (PAIRS[type] || []).forEach((p, n) => {
+      const a = items.findIndex(x => x.s === p[0]), b = items.findIndex(x => x.s === p[1]);
+      if (a >= 0 && b >= 0) { items[a].ss = items[b].ss = 'p' + n; if (b !== a + 1) items.splice(a + 1, 0, items.splice(b, 1)[0]); }
+    });
     while (items.length > 4 && dayTime(items) > S.set.min * 60) items.pop();
+    items.forEach((x, i) => { if (x.ss && partner(items, i) < 0) delete x.ss; });
+    // Time saved by supersets buys a second set on the main lifts.
+    for (const it of items) {
+      if (EX[it.id].r !== 'P') continue;
+      it.sets.push(newSet(it.tg));
+      if (dayTime(items) > S.set.min * 60) { it.sets.pop(); break; }
+    }
   }
   warm(items);
   return { t: type, items, src: tp ? 'tpl' : 'auto' };
@@ -349,7 +386,7 @@ function calYear() {
     }
     html += `<button class="mini" data-a="openm" data-m="${m}"><b>${MON[m].slice(0, 3)}</b><div class="mg">${c}</div></button>`;
   }
-  return `<section class="sw">
+  return `<section class="sw yearv">
     <header class="mh"><button class="arr" data-a="mon" data-d="-12">‹</button><h1>${y}</h1><button class="arr" data-a="mon" data-d="12">›</button></header>
     <div class="rule"></div>
     <div class="year">${html}</div>
@@ -404,9 +441,16 @@ function dayView({ k }) {
     return head + `<h2 class="dt">Rest</h2><div class="rule"></div><button class="big" data-a="gen">Log a workout</button>`;
   }
   const mins = Math.round(dayTime(d.items) / 60), done = d.items.filter(i => i.sets.some(s => s.ok)).length;
+  const all = d.items.length && d.items.every(i => i.sets.every(s => s.ok));
+  const meta = all ? 'Done' + (d.dur ? ' · ' + d.dur + ' min' : '') + ' · ' + fmtN(dayVol(d)) + ' lb'
+    : done ? done + ' of ' + d.items.length + ' · ' + fmtN(dayVol(d)) + ' lb' : '≈ ' + mins + ' min · ' + d.items.length + ' exercises';
+  let body = '';
+  for (let i = 0; i < d.items.length; i++) {
+    if (partner(d.items, i) === i + 1) { body += `<div class="pair">${itemHtml(d.items[i], i, k)}${itemHtml(d.items[i + 1], i + 1, k)}</div>`; i++; }
+    else body += itemHtml(d.items[i], i, k);
+  }
   return head + `<h2 class="dt" data-a="dmenu">${d.t}</h2><div class="rule"></div>
-    <div class="meta">${done ? done + ' of ' + d.items.length + ' · ' + fmtN(dayVol(d)) + ' lb' : '≈ ' + mins + ' min · ' + d.items.length + ' exercises'}</div>
-    ${d.items.map((it, i) => itemHtml(it, i, k)).join('')}
+    <div class="meta">${meta}</div>${body}
     <button class="add" data-a="addex">+ Exercise</button>`;
 }
 
@@ -419,7 +463,7 @@ function libList(act) {
   const q = U.lq.trim().toLowerCase();
   const list = LIB.filter(e => (U.lf === 'all' || e.g === U.lf) && (!q || e.n.toLowerCase().includes(q) || e.m.toLowerCase().includes(q)));
   if (!list.length) return '<p class="empty">No match</p>';
-  return list.map(e => `<button class="row" data-a="${act}" data-id="${e.id}"><span>${esc(e.n)}</span><small>${exRowRight(e.id)}</small></button>`).join('');
+  return list.map(e => `<button class="row${S.avoid.includes(e.id) ? ' off' : ''}" data-a="${act}" data-id="${e.id}"><span>${esc(e.n)}</span><small>${S.avoid.includes(e.id) ? 'avoid' : exRowRight(e.id)}</small></button>`).join('');
 }
 function filters() {
   return `<div class="chips">${['all'].concat(GROUPS).map(g => `<button class="${U.lf === g ? 'on' : ''}" data-a="lf" data-g="${g}">${g}</button>`).join('')}</div>`;
@@ -466,7 +510,8 @@ function exView({ id }) {
     <div class="trio"><div><b>${s1}</b><span>${s1l}</span></div><div><b>${s2}</b><span>${s2l}</span></div><div><b>${st.n}</b><span>sessions</span></div></div>
     ${pts.length ? `<div class="lbl gap">${e.k === 'w' ? 'Estimated max' : e.k === 'b' ? 'Reps' : 'Seconds'}</div>` + lineChart(pts, 'ept') : ''}
     <div class="nextrow"><span class="lbl">Next</span><b>${tgTxt(e, nxt)}${e.u ? ' <small>/side</small>' : ''}</b></div>
-    ${hist ? '<div class="lbl gap">History</div>' + hist : ''}`;
+    ${hist ? '<div class="lbl gap">History</div>' + hist : ''}
+    <button class="tog${S.avoid.includes(id) ? ' on' : ''}" data-a="avoid" data-id="${id}"><span>Avoid</span><i></i></button>`;
 }
 
 function tplView({ id }) {
@@ -538,6 +583,18 @@ function statsTab() {
   const smax = Math.max(1, split.push, split.pull, split.legs);
   const splitHtml = TYPES.map(t => `<div class="sp"><span>${t}</span><div><i style="width:${split[t] / smax * 100}%"></i></div><b>${split[t]}</b></div>`).join('');
 
+  // hard sets per muscle, last 7 days; marker at 10/week (Schoenfeld 2017 dose-response)
+  const mu = {}, f7 = add(T, -6);
+  MUSCLES.forEach(m => (mu[m] = 0));
+  for (const k of c.keys) if (k >= f7) for (const it of S.days[k].items) {
+    const e = EX[it.id];
+    if (!e) continue;
+    const cr = EX_MU[it.id] || SLOT_MU[e.s] || {}, n = it.sets.filter(s => s.ok).length;
+    for (const m in cr) mu[m] += cr[m] * n;
+  }
+  const mmax = Math.max(12, ...MUSCLES.map(m => mu[m]));
+  const muHtml = MUSCLES.map(m => `<div class="sp mu"><span>${m}</span><div><i style="width:${mu[m] / mmax * 100}%"></i><em style="left:${10 / mmax * 100}%"></em></div><b>${mu[m] % 1 ? mu[m].toFixed(1) : mu[m]}</b></div>`).join('');
+
   const used = Object.keys(c.H).sort((a, b) => c.H[b].length - c.H[a].length).slice(0, 12);
   if (!U.sx || !c.H[U.sx]) U.sx = used[0] || null;
   let prog = '<p class="empty">Log a workout to see progress</p>';
@@ -562,34 +619,39 @@ function statsTab() {
   return `<header class="mh solo"><h1>Stats</h1></header><div class="rule"></div>
     <div class="trio hero"><div><b>${streak()}</b><span>day streak</span></div><div><b>${fmtN(total)}</b><span>lb lifted</span></div><div><b>${c.keys.length}</b><span>workouts</span></div></div>
     <div class="lbl gap">Weekly volume</div>${barChart(vals, labels)}
+    <div class="lbl gap">Sets per muscle · 7 days</div>${muHtml}
     <div class="lbl gap">Split · 4 weeks</div>${splitHtml}
     <div class="lbl gap">Progress</div>${prog}
     ${prHtml ? '<div class="lbl gap">Recent bests</div>' + prHtml : ''}`;
 }
 
 // ---------- settings ----------
+const THEMES = ['sage', 'blue', 'clay', 'night'];
+function applyTheme() {
+  const t = THEMES.includes(S.set.theme) ? S.set.theme : 'sage';
+  document.documentElement.dataset.theme = t;
+  const m = document.querySelector('meta[name=theme-color]');
+  if (m) m.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+}
+function confirmSheet(title, fn) { sheet(title, [{ t: 'Erase', c: 'red', f: fn }]); }
+
 function setTab() {
-  const pool = Array.from(new Set(DEF_W.concat(S.set.w, U.extraW || []))).sort((a, b) => a - b);
+  const pool = Array.from(new Set(DEF_W.concat(S.set.w))).sort((a, b) => a - b);
   const nt = typeFor(today());
   const opt = (a, val, cur, label) => `<button class="${cur ? 'on' : ''}" data-a="${a}" data-v="${val}">${label}</button>`;
+  const row = (label, ctl) => `<div class="srow"><span class="lbl">${label}</span><div class="sctl">${ctl}</div></div>`;
   return `<header class="mh solo"><h1>Settings</h1></header><div class="rule"></div>
-    <div class="lbl gap">Dumbbells · lb</div>
+    <div class="lbl gap sm">Dumbbells · lb</div>
     <div class="chips wts">${pool.map(w => opt('wt', w, S.set.w.includes(w), w)).join('')}<button data-a="wadd">+</button></div>
-    <div class="lbl gap">Bodyweight</div>
-    <div class="field"><input id="bw" type="number" inputmode="decimal" value="${S.set.bw || ''}" placeholder="—"><span>lb</span></div>
-    <div class="lbl gap">Session length</div>
-    <div class="chips">${[20, 30, 45].map(m => opt('min', m, S.set.min === m, m + ' min')).join('')}</div>
-    <div class="lbl gap">Rest timer</div>
-    <div class="chips">${opt('rest', 1, S.set.rest, 'On')}${opt('rest', 0, !S.set.rest, 'Off')}</div>
-    <div class="lbl gap">Next workout</div>
-    <div class="chips">${TYPES.map(t => opt('nxt', t, nt === t, t)).join('')}</div>
-    <div class="lbl gap">Backup</div>
-    <div class="chips"><button data-a="exp">Export</button><button data-a="imp">Import</button></div>
-    <input type="file" id="file" accept="application/json,.json" hidden>
-    <div class="lbl gap">Reset</div>
-    <button class="danger" data-a="rprog">${U.armed === 'rprog' ? 'Tap again to erase workouts' : 'Reset progress'}</button>
-    <button class="danger" data-a="rall">${U.armed === 'rall' ? 'Tap again to erase everything' : 'Reset everything'}</button>
-    <div class="ver">v1</div>`;
+    <div class="slist">
+    ${row('Bodyweight', `<input id="bw" type="number" inputmode="decimal" value="${S.set.bw || ''}" placeholder="—"><small>lb</small>`)}
+    ${row('Session', [20, 30, 45].map(m => opt('min', m, S.set.min === m, m)).join('') + '<small>min</small>')}
+    ${row('Rest timer', opt('rest', 1, S.set.rest, 'On') + opt('rest', 0, !S.set.rest, 'Off'))}
+    ${row('Next', TYPES.map(t => opt('nxt', t, nt === t, t)).join(''))}
+    ${row('Theme', THEMES.map(t => `<button class="sw-${t}${S.set.theme === t ? ' on' : ''}" data-a="theme" data-v="${t}" aria-label="${t}"></button>`).join(''))}
+    ${row('Data', '<button class="more" data-a="data">Backup · Reset ›</button>')}
+    </div>
+    <input type="file" id="file" accept="application/json,.json" hidden>`;
 }
 
 const TABS = { cal: () => (U.year ? calYear() : calMonth()), stats: statsTab, lib: libTab, set: setTab };
@@ -618,13 +680,20 @@ const RT = { end: 0, total: 0, iv: 0 };
 function startRest(sec) {
   if (!S.set.rest || !sec) return;
   RT.end = Date.now() + sec * 1000; RT.total = sec;
-  clearInterval(RT.iv);
+  clearInterval(RT.iv); clearTimeout(RT.iv);
   RT.iv = setInterval(tickRest, 250);
   tickRest();
 }
 function tickRest() {
   const el = $('#rest'), left = Math.ceil((RT.end - Date.now()) / 1000);
-  if (left <= 0) { clearInterval(RT.iv); el.classList.remove('on'); if (RT.total) buzz([200, 100, 200]); RT.total = 0; return; }
+  if (left <= 0) {
+    clearInterval(RT.iv); RT.total = 0;
+    el.innerHTML = '<span>Rest</span><b>Go</b>';
+    el.classList.add('end');
+    RT.iv = setTimeout(() => el.classList.remove('on', 'end'), 3200);
+    return;
+  }
+  el.classList.remove('end');
   el.classList.add('on');
   el.innerHTML = `<span>Rest</span><b>${Math.floor(left / 60)}:${pad(left % 60)}</b><i style="width:${(left / RT.total) * 100}%"></i>`;
 }
@@ -655,6 +724,23 @@ function holdTap() {
   render(true);
 }
 
+function summary(k) {
+  const d = S.days[k], dt = pd(k), bests = [];
+  for (const it of d.items) {
+    const e = EX[it.id], b = bestOf(it.id, k);
+    const top = it.sets.filter(s => s.ok).sort((x, y) => metric(e, y) - metric(e, x))[0];
+    if (top && b && metric(e, top) > b.m) bests.push(`<div class="hr"><span>${esc(e.n)}</span><span>${setTxt(e, top)}</span></div>`);
+  }
+  const cells = (d.dur ? `<div><b>${d.dur}</b><span>min</span></div>` : '') + `<div><b>${fmtN(dayVol(d))}</b><span>lb</span></div><div><b>${okSets(d)}</b><span>sets</span></div>`;
+  clearInterval(RT.iv); RT.total = 0; $('#rest').classList.remove('on', 'end');
+  const el = $('#sum');
+  el.innerHTML = `<div class="sum-in"><div class="dd">${WDAY[dow(k)]} · ${dt.getDate()} ${MON[dt.getMonth()]}</div><h2 class="dt">${d.t}</h2><div class="rule"></div>
+    <div class="trio${d.dur ? '' : ' two'}">${cells}</div>
+    ${bests.length ? '<div class="lbl gap">Bests</div>' + bests.join('') : ''}
+    <button class="big" data-a="sumx">Close</button></div>`;
+  el.classList.add('on');
+}
+
 // ---------- actions ----------
 const curDay = () => { const top = U.stack[U.stack.length - 1]; return { k: top.k, d: S.days[top.k] }; };
 
@@ -675,13 +761,21 @@ const A = {
   hold: ds => openHold(+ds.i, +ds.j),
   log: ds => {
     const { k, d } = curDay(), it = d.items[+ds.i], s = it.sets[+ds.j], e = EX[it.id];
-    const b = bestOf(it.id, k);
-    s.q = +ds.q; s.ok = 1; d.ed = 1;
+    const i = +ds.i, b = bestOf(it.id, k);
+    s.q = +ds.q; s.ok = 1; s.at = Date.now(); d.ed = 1;
     if (e.k === 'w' && s.w == null) s.w = it.tg.w;
-    save();
-    if (b && metric(e, s) > b.m) { toast('New best'); buzz(60); }
     const last = d.items.every(x => x.sets.every(y => y.ok));
-    if (!last) startRest(REST[e.r || 'I']);
+    if (last && k === today()) {
+      const ts = [];
+      d.items.forEach(x => x.sets.forEach(y => { if (y.at) ts.push(y.at); }));
+      d.dur = Math.max(1, Math.round((Math.max(...ts) - Math.min(...ts)) / 60000) + 1);
+    }
+    save();
+    if (b && metric(e, s) > b.m && !last) toast('New best');
+    if (last) { render(true); summary(k); return; }
+    // First half of a superset: go straight to the partner, rest after the pair.
+    const p = partner(d.items, i);
+    if (!(p > i && d.items[p].sets.some(y => !y.ok))) startRest(p >= 0 ? Math.max(REST[e.r || 'I'], REST[EX[d.items[p].id].r || 'I']) : REST[e.r || 'I']);
     render(true);
   },
   undo: ds => { const { d } = curDay(); d.items[+ds.i].sets[+ds.j].ok = 0; save(); render(true); },
@@ -763,9 +857,20 @@ const A = {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   },
   imp: () => $('#file').click(),
-  rprog: () => arm('rprog', () => { backup(); S.days = {}; S.pick = {}; S.pickAt = {}; S.nx = null; save(); toast('Progress reset'); render(); }),
-  rall: () => arm('rall', () => { backup(); S = blank(); save(); toast('Reset'); render(); }),
 
+  sumx: () => $('#sum').classList.remove('on'),
+  avoid: ds => {
+    const i = S.avoid.indexOf(ds.id);
+    if (i >= 0) S.avoid.splice(i, 1); else S.avoid.push(ds.id);
+    save(); render(true);
+  },
+  theme: ds => { S.set.theme = ds.v; save(); applyTheme(); render(true); },
+  data: () => sheet('', [
+    { t: 'Export backup', f: A.exp },
+    { t: 'Import backup', f: A.imp },
+    { t: 'Reset progress', c: 'red', f: () => confirmSheet('Erase all workouts? Settings and templates stay.', () => { backup(); S.days = {}; S.pick = {}; S.pickAt = {}; S.nx = null; save(); toast('Progress reset'); render(); }) },
+    { t: 'Reset everything', c: 'red', f: () => confirmSheet('Erase everything?', () => { backup(); S = blank(); save(); applyTheme(); toast('Reset'); render(); }) },
+  ]),
   shp: ds => { const r = SH[+ds.i]; closeSheet(); r.f(); },
   shx: closeSheet,
 };
@@ -781,7 +886,7 @@ function arm(name, fn) {
 // ---------- wiring ----------
 document.addEventListener('click', ev => {
   if (ev.target.closest('#hold')) { holdTap(); return; }
-  if (ev.target.closest('#rest')) { clearInterval(RT.iv); RT.total = 0; $('#rest').classList.remove('on'); return; }
+  if (ev.target.closest('#rest')) { clearInterval(RT.iv); clearTimeout(RT.iv); RT.total = 0; $('#rest').classList.remove('on', 'end'); return; }
   const nb = ev.target.closest('#nav button');
   if (nb) {
     if (nb.dataset.t === 'cal' && U.tab === 'cal') { U.year = false; U.ym = [new Date().getFullYear(), new Date().getMonth()]; }
@@ -803,7 +908,7 @@ document.addEventListener('change', ev => {
       try {
         const s = JSON.parse(r.result);
         if (!s || s.v !== 1 || !s.days) throw 0;
-        backup(); localStorage.setItem(KEY, JSON.stringify(s)); S = load(); CACHE = null; toast('Imported'); render();
+        backup(); localStorage.setItem(KEY, JSON.stringify(s)); S = load(); CACHE = null; applyTheme(); toast('Imported'); render();
       } catch (e) { toast('Not a backup file'); }
     };
     r.readAsText(t.files[0]);
@@ -826,5 +931,6 @@ document.addEventListener('touchend', ev => {
 // iOS back-swipe / Android back button closes screens
 window.addEventListener('popstate', () => { closeSheet(); if (U.stack.length) { U.stack.pop(); U.pt = null; render(); } });
 
+applyTheme();
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
